@@ -1,0 +1,26 @@
+{
+  "name": "sql-epicPOS-plugin",
+  "version": "1.0.0",
+  "description": "epicPOS app - simple SQL Server read-only REST API",
+  "main": "app.js",
+  "scripts": {
+    "start": "node app.js --server",
+    "dev": "nodemon app.js --server",
+    "push": "node app.js --ask",
+    "push:ask": "node app.js --ask",
+    "push:member": "node member.js"
+  },
+  "dependencies": {
+    "cors": "^2.8.6",
+    "dotenv": "^16.4.5",
+    "ejs": "^3.1.10",
+    "express": "^4.21.0",
+    "mssql": "^10.0.4"
+  },
+  "devDependencies": {
+    "nodemon": "^3.1.7"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
