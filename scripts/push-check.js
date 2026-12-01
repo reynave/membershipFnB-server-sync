@@ -11,7 +11,8 @@
  *   node scripts/push-check.js --db=GTL_GADING_SERPONG --start=2026-09-15 --end=2026-09-15 --dry-run
  *   node scripts/push-check.js --db=GTL_GADING_SERPONG --start=2026-09-15 --end=2026-09-15 --auto-commit
  */
-require("dotenv").config();
+// Lihat epicExport/BUILD-EXE.md: .env dibaca dari process.cwd() lewat src/config/loadEnv.js.
+require("../src/config/loadEnv");
 
 const { pushChecks } = require("../src/services/membershipSync.service");
 

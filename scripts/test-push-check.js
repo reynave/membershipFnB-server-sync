@@ -10,7 +10,8 @@
  *
  * Usage: node scripts/test-push-check.js
  */
-require("dotenv").config();
+// Lihat epicExport/BUILD-EXE.md: .env dibaca dari process.cwd() lewat src/config/loadEnv.js.
+require("../src/config/loadEnv");
 
 const express = require("express");
 const syncConfig = require("../src/config/sync");

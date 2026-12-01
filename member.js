@@ -12,7 +12,9 @@
 //   node member.js --db=GTL_GADING_SERPONG --batch-size=100
 //
 // Logika push ada di src/services/memberSync.service.js (tidak diduplikasi).
-require("dotenv").config();
+// Lihat epicExport/BUILD-EXE.md: require("dotenv").config() langsung tidak dipakai,
+// .env dibaca dari process.cwd() lewat src/config/loadEnv.js.
+require("./src/config/loadEnv");
 
 const readline = require("readline");
 const syncConfig = require("./src/config/sync");

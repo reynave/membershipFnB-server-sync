@@ -16,7 +16,8 @@
  *   node scripts/push-check-interactive.js --db=GTL_GADING_SERPONG
  *   node scripts/push-check-interactive.js --db=GTL_GADING_SERPONG --start=2026-09-15 --end=2026-09-16 --dry-run
  */
-require("dotenv").config();
+// Lihat epicExport/BUILD-EXE.md: .env dibaca dari process.cwd() lewat src/config/loadEnv.js.
+require("../src/config/loadEnv");
 
 const readline = require("readline");
 const syncConfig = require("../src/config/sync");

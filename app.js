@@ -15,7 +15,9 @@
 //
 // Logika push tetap di src/services/membershipSync.service.js (tidak diduplikasi).
 // Catatan: require("./app") tidak lagi menyalakan server; pakai createApp()/startServer().
-require("dotenv").config();
+// Lihat epicExport/BUILD-EXE.md: require("dotenv").config() langsung tidak dipakai,
+// .env dibaca dari process.cwd() lewat src/config/loadEnv.js.
+require("./src/config/loadEnv");
 
 const readline = require("readline");
 const express = require("express");
