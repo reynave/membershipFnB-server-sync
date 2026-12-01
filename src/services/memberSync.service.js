@@ -19,6 +19,49 @@ const clip = (value, maxLength) => {
   return text.length > maxLength ? text.slice(0, maxLength) : text;
 };
 
+// Sebagian kolom teks di POS diisi `'0'` saat datanya tidak ada (bukan string
+// kosong). Nilai `' 0 '` dianggap kosong supaya server memakai fallback-nya
+// (`phone`/`email` diisi kode member, `name` diisi `id`).
+const normaliseText = (value, maxLength) => {
+  const text = String(value === null || value === undefined ? "" : value).trim();
+
+  if (text === "0") {
+    return "";
+  }
+
+  return maxLength ? clip(text, maxLength) : text;
+};
+
+// Nama di POS tersimpan huruf besar semua ("AGNES  CHOU") dan spasinya bisa
+// dobel; dirapikan jadi Title Case per kata supaya enak dibaca di aplikasi
+// membership ("Agnes Chou").
+const toTitleCase = (value) => {
+  const text = normaliseText(value).replace(/\s+/g, " ").trim();
+
+  if (!text) {
+    return "";
+  }
+
+  return text
+    .split(" ")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .join(" ");
+};
+
+const normaliseName = (value) => clip(toTitleCase(value), NAME_MAX_LENGTH);
+
+// Ambil satu field dari baris SQL Server tanpa melempar error kalau `row`
+// bukan object / field-nya null.
+const rawValue = (row, key) => {
+  if (!row || typeof row !== "object") {
+    return "";
+  }
+
+  const value = row[key];
+
+  return value === undefined || value === null ? "" : value;
+};
+
 // `members.birthdate` NOT NULL; DOB kosong/tidak valid dikirim null supaya
 // server memakai default kolom. DOB SQL Server bertipe datetime.
 const normaliseBirthdate = (value) => {
@@ -41,15 +84,18 @@ const normaliseBirthdate = (value) => {
 
 /**
  * Mapping satu baris `Member` -> payload endpoint member sync.
+ *
+ * Semua teks di-trim dan placeholder `'0'` dikirim sebagai string kosong.
+ * `name` dirapikan jadi Title Case ("AGNES  CHOU" -> "Agnes Chou").
  * `phone`/`email` dibiarkan kosong; server yang mengisi fallback kode member
  * dan mendeteksi bentrok unique.
  */
 const normaliseMemberRow = (row) => ({
-  id: clip(String(row && row.id !== undefined && row.id !== null ? row.id : "").trim(), MEMBER_ID_MAX_LENGTH),
-  phone: clip(String(row && row.phone !== undefined && row.phone !== null ? row.phone : "").trim(), PHONE_MAX_LENGTH),
-  email: clip(String(row && row.email !== undefined && row.email !== null ? row.email : "").trim(), EMAIL_MAX_LENGTH),
-  birthdate: normaliseBirthdate(row ? row.birthdate : null),
-  name: clip(String(row && row.name !== undefined && row.name !== null ? row.name : "").trim(), NAME_MAX_LENGTH)
+  id: clip(String(rawValue(row, "id")).trim(), MEMBER_ID_MAX_LENGTH),
+  phone: normaliseText(rawValue(row, "phone"), PHONE_MAX_LENGTH),
+  email: normaliseText(rawValue(row, "email"), EMAIL_MAX_LENGTH),
+  birthdate: normaliseBirthdate(rawValue(row, "birthdate")),
+  name: normaliseName(rawValue(row, "name"))
 });
 
 const handleQueryError = (error, dbName) => {
@@ -63,6 +109,10 @@ const handleQueryError = (error, dbName) => {
 /**
  * Baca seluruh member EpicPOS. `DOB` diformat di SQL Server (style 23) supaya
  * tidak bergeser karena konversi timezone saat serialisasi JSON.
+ *
+ * Baris dirapikan dengan helper yang sama seperti payload push (trim,
+ * placeholder `'0'` -> kosong, `name` Title Case) supaya hasil `--dry-run`
+ * sama dengan data yang benar-benar dikirim.
  */
 const listMembers = async ({ database } = {}) => {
   const dbName = normalizeDatabase(database);
@@ -83,11 +133,13 @@ const listMembers = async ({ database } = {}) => {
     `);
 
     const rows = (result.recordset || []).map((row) => ({
-      id: row.id === null || row.id === undefined ? "" : String(row.id).trim(),
-      phone: row.phone === null || row.phone === undefined ? "" : String(row.phone).trim(),
-      email: row.email === null || row.email === undefined ? "" : String(row.email).trim(),
-      birthdate: row.birthdate ? String(row.birthdate).slice(0, 10) : null,
-      name: row.name === null || row.name === undefined ? "" : String(row.name).trim()
+      id: clip(String(rawValue(row, "id")).trim(), MEMBER_ID_MAX_LENGTH),
+      phone: normaliseText(rawValue(row, "phone"), PHONE_MAX_LENGTH),
+      email: normaliseText(rawValue(row, "email"), EMAIL_MAX_LENGTH),
+      birthdate: rawValue(row, "birthdate")
+        ? String(rawValue(row, "birthdate")).slice(0, 10)
+        : null,
+      name: normaliseName(rawValue(row, "name"))
     }));
 
     return {

@@ -252,6 +252,12 @@ node member.js
 
 Payload per baris: `id` (wajib, `Member_ID`), `phone` (`MobileNo`), `email`,
 `birthdate` (`YYYY-MM-DD` dari `DOB`), `name` (`FirstName + LastName + Name_CN`).
+
+epicExport merapikan dulu sebelum kirim: semua teks di-trim, spasi ganda jadi
+satu, `name` diubah ke Title Case (`AGNES  CHOU` → `Agnes Chou`), dan nilai
+placeholder `0` (`' 0 '`) dikirim sebagai string kosong — server lalu mengisi
+`phone`/`email`/`name` dengan `id`.
+
 Aturan server:
 
 - `phone`/`email` kosong diisi `id` (kolomnya UNIQUE NOT NULL); bentrok dengan

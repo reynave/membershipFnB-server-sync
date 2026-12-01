@@ -1030,6 +1030,8 @@ alasannya. Ringkasan per batch ada di `batches`.
 
 ### 14.3 Yang perlu diketahui
 
+- Nama member dirapikan jadi Title Case (`AGNES  CHOU` → `Agnes Chou`, spasi
+  ganda dibuang); nilai placeholder `0` dari POS dikirim sebagai kosong.
 - `phone` atau `email` kosong di POS **diisi kode member** supaya tetap bisa
   disimpan (kolomnya wajib + unik). Jadi jangan kaget melihat nomor HP berisi
   kode member.

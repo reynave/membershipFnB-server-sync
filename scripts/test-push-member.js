@@ -3,7 +3,8 @@
  *
  * `pushMembers({ rows })` dipanggil dengan data tiruan terhadap endpoint
  * POST /api/admin/sync/epicPos/members tiruan untuk memverifikasi:
- *   - normalisasi id/phone/email/birthdate/name
+ *   - normalisasi id/phone/email/birthdate/name (trim, placeholder '0',
+ *     name Title Case)
  *   - pemecahan payload per batch (maks 500 baris)
  *   - header x-api-key + x-source
  *   - agregasi inserted/existing dari beberapa batch
@@ -110,8 +111,30 @@ const main = async () => {
         normalised.phone === "" &&
         normalised.email === "a@b.com" &&
         normalised.birthdate === "1985-11-22" &&
-        normalised.name === "AGNES CHOU",
-      "normaliseMemberRow trims the POS fields and keeps empty phone"
+        normalised.name === "Agnes Chou",
+      "normaliseMemberRow trims the POS fields, keeps empty phone and title-cases the name"
+    );
+    assert(
+      normaliseMemberRow({ id: "0002", name: "  aLiCe   wonG  " }).name === "Alice Wong" &&
+        normaliseMemberRow({ id: "0003", name: "Agnes Chou" }).name === "Agnes Chou",
+      "normaliseMemberRow title-cases the name, collapses extra spaces and is idempotent"
+    );
+
+    const placeholders = normaliseMemberRow({
+      id: " 0004 ",
+      phone: " 0 ",
+      email: "0",
+      birthdate: "",
+      name: " 0 "
+    });
+
+    assert(
+      placeholders.id === "0004" &&
+        placeholders.phone === "" &&
+        placeholders.email === "" &&
+        placeholders.name === "" &&
+        placeholders.birthdate === null,
+      "normaliseMemberRow sends the ' 0 ' placeholder as empty text (id stays as is)"
     );
     assert(
       normaliseBirthdate("0001-01-01") === "0001-01-01" &&

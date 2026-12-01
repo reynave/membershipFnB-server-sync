@@ -53,7 +53,7 @@ const listRecent = async ({ database, startDate, endDate } = {}) => {
       .input("startDate", sql.VarChar(10), start)
       .input("endDate", sql.VarChar(10), end)
       .query(`
-        SELECT c.CheckID as 'checkId', c.Date, c.CheckTotal as 'totalAmount', 
+        SELECT c.CheckID as 'checkId', c.Date,  ( c.CheckTotal - (TaxTotal + ServiceChargeTotal))  as 'totalAmount', 
         'EpixPOS 3rd party' as 'note',
         'EpixPOS' as 'syncType',
         c.TimeOpen as 'billDate',
@@ -109,7 +109,7 @@ const listForSync = async ({ database, startDate, endDate } = {}) => {
         SELECT c.CheckID as 'checkId',
         CONVERT(VARCHAR(10), c.[date], 23) as 'checkDate',
         CONVERT(VARCHAR(19), c.TimeOpen, 120) as 'billDate',
-        c.CheckTotal as 'totalAmount',
+        (c.CheckTotal - (c.TaxTotal + c.ServiceChargeTotal)) as 'totalAmount',
         m.Remark as 'memberId'
         FROM OP_MonthlyCheck as c
         LEFT JOIN (
