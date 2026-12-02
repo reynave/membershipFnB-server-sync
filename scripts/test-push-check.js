@@ -7,6 +7,7 @@
  *   - pemecahan payload per batch
  *   - retry saat 5xx, mapping 409 ke batch duplicate
  *   - validasi API key
+ *   - push PER TANGGAL (pushChecksPerDay): satu hari satu request + jeda antar tanggal
  *
  * Usage: node scripts/test-push-check.js
  */
@@ -16,7 +17,13 @@ require("../src/config/loadEnv");
 const express = require("express");
 const syncConfig = require("../src/config/sync");
 const opMonthlyCheckService = require("../src/services/opMonthlyCheck.service");
-const { pushChecks, buildBill, buildCheckUid } = require("../src/services/membershipSync.service");
+const {
+  pushChecks,
+  pushChecksPerDay,
+  listDates,
+  buildBill,
+  buildCheckUid
+} = require("../src/services/membershipSync.service");
 
 let passed = 0;
 
@@ -47,6 +54,38 @@ const stubSource = (rows) => {
     rowCount: rows.length,
     rows
   });
+};
+
+// Stub per tanggal untuk menguji pushChecksPerDay:
+//   angka >= 0 = jumlah baris pada tanggal itu
+//   -1         = error database (tidak fatal, tanggal lain lanjut)
+//   -2         = koneksi database putus (fatal, loop berhenti)
+const stubSourceByDate = (rowCounts) => {
+  opMonthlyCheckService.listForSync = async ({ startDate, endDate }) => {
+    const spec = rowCounts[startDate] === undefined ? 0 : rowCounts[startDate];
+
+    if (spec === -1) {
+      throw new Error(`Tabel OP_MonthlyCheck tidak ditemukan di database TESTDB (${startDate}).`);
+    }
+
+    if (spec === -2) {
+      throw new Error(`Gagal koneksi ke database "TESTDB": Login failed for user 'sa'.`);
+    }
+
+    const rows = Array.from({ length: spec }, (_, index) => ({
+      ...makeRow(index),
+      checkDate: startDate,
+      billDate: `${startDate} 10:00:00`
+    }));
+
+    return {
+      database: "TESTDB",
+      table: "OP_MonthlyCheck",
+      filter: { startDate, endDate },
+      rowCount: rows.length,
+      rows
+    };
+  };
 };
 
 const startFakeMembership = async () => {
@@ -197,6 +236,135 @@ const main = async () => {
     assert(
       duplicated.batches[0].duplicate === true && duplicated.batches[0].batchId === 42,
       "a 409 duplicate reply is reported without failing the whole push"
+    );
+
+    assert(
+      listDates("2026-10-01", "2026-10-03").join(",") === "2026-10-01,2026-10-02,2026-10-03",
+      "listDates expands an inclusive date range"
+    );
+    assert(listDates("2026-10-03", "2026-10-01").length === 0, "listDates rejects a reversed range");
+
+    // --- push per tanggal: 3 tanggal, tanggal tengah tidak ada transaksi ---
+    stubSourceByDate({ "2026-10-01": 2, "2026-10-02": 0, "2026-10-03": 3 });
+    const beforePerDay = fake.state.requests.length;
+    const progress = [];
+
+    const perDay = await pushChecksPerDay({
+      database: "TESTDB",
+      startDate: "2026-10-01",
+      endDate: "2026-10-03",
+      batchSize: 10,
+      delayMs: 150,
+      onDay: (day, index, total) => progress.push(`${index + 1}/${total} ${day.date}`)
+    });
+
+    assert(
+      perDay.perDay === true && perDay.dayCount === 3 && perDay.sentDays === 2 && perDay.emptyDays === 1,
+      "pushChecksPerDay sends one day at a time and skips the empty day"
+    );
+    assert(
+      perDay.rowCount === 5 && perDay.batchCount === 2 && perDay.failedDays === 0 && perDay.delayMs === 150,
+      "per-day summary totals rows/batches across dates and keeps the delay"
+    );
+    assert(
+      fake.state.requests.length === beforePerDay + 2 &&
+        fake.state.requests[beforePerDay].window.startDate === "2026-10-01" &&
+        fake.state.requests[beforePerDay].window.endDate === "2026-10-01" &&
+        fake.state.requests[beforePerDay + 1].window.startDate === "2026-10-03" &&
+        fake.state.requests[beforePerDay + 1].window.endDate === "2026-10-03",
+      "each date is sent as its own single-day window"
+    );
+    assert(
+      progress.join(" | ") === "1/3 2026-10-01 | 2/3 2026-10-02 | 3/3 2026-10-03",
+      "onDay reports progress for every date in order"
+    );
+    assert(perDay.durationMs >= 280, "per-day push waits delayMs between dates");
+
+    // --- dry run per tanggal: tanpa HTTP dan tanpa jeda ---
+    stubSourceByDate({ "2026-10-01": 2, "2026-10-02": 1 });
+    const beforePerDayDry = fake.state.requests.length;
+    const perDayDry = await pushChecksPerDay({
+      database: "TESTDB",
+      startDate: "2026-10-01",
+      endDate: "2026-10-02",
+      dryRun: true,
+      delayMs: 500
+    });
+
+    assert(
+      perDayDry.dryRun === true &&
+        perDayDry.dayCount === 2 &&
+        perDayDry.rowCount === 3 &&
+        perDayDry.delayMs === 0,
+      "dryRun per tanggal does not wait between dates"
+    );
+    assert(
+      fake.state.requests.length === beforePerDayDry,
+      "dryRun per tanggal does not call the membership endpoint"
+    );
+
+    // --- satu tanggal gagal (bukan koneksi): tanggal lain tetap dikirim ---
+    stubSourceByDate({ "2026-10-01": 2, "2026-10-02": -1, "2026-10-03": 1 });
+
+    const partial = await pushChecksPerDay({
+      database: "TESTDB",
+      startDate: "2026-10-01",
+      endDate: "2026-10-03",
+      delayMs: 0
+    });
+
+    assert(
+      partial.failedDays === 1 && partial.sentDays === 2 && partial.rowCount === 3,
+      "a failed date does not stop the remaining dates"
+    );
+    assert(
+      partial.days.find((day) => day.date === "2026-10-02").ok === false,
+      "the failed date is reported in the summary"
+    );
+
+    // --- tidak ada data sama sekali -> 404 (dipakai autoSync untuk "dilewati") ---
+    stubSourceByDate({});
+    let emptyRangeError = null;
+
+    try {
+      await pushChecksPerDay({
+        database: "TESTDB",
+        startDate: "2026-10-01",
+        endDate: "2026-10-03",
+        delayMs: 0
+      });
+    } catch (error) {
+      emptyRangeError = error;
+    }
+
+    assert(
+      emptyRangeError && emptyRangeError.statusCode === 404,
+      "per-day push with no rows at all reports 404"
+    );
+
+    // --- koneksi database putus -> loop berhenti lebih awal ---
+    stubSourceByDate({ "2026-10-01": -2, "2026-10-02": 1, "2026-10-03": 1 });
+    let fatalPerDayError = null;
+
+    try {
+      await pushChecksPerDay({
+        database: "TESTDB",
+        startDate: "2026-10-01",
+        endDate: "2026-10-03",
+        delayMs: 0
+      });
+    } catch (error) {
+      fatalPerDayError = error;
+    }
+
+    assert(
+      fatalPerDayError && /Sync dihentikan pada tanggal 2026-10-01/.test(fatalPerDayError.message),
+      "a connection error stops the per-day loop early"
+    );
+    assert(
+      fatalPerDayError.summary.stoppedEarly === true &&
+        fatalPerDayError.summary.notProcessedDates.length === 2,
+      "the aborted summary lists the dates that were not processed"
     );
 
     syncConfig.apiKey = "";

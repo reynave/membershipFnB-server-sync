@@ -27,7 +27,7 @@ const apiRoutes = require("./src/routes");
 const { closePools } = require("./src/config/db");
 const errorHandler = require("./src/middleware/errorHandler");
 const syncConfig = require("./src/config/sync");
-const { pushChecks } = require("./src/services/membershipSync.service");
+const { pushChecks, pushChecksPerDay } = require("./src/services/membershipSync.service");
 
 const PORT = Number(process.env.PORT) || 5000;
 const ENDPOINT = `${syncConfig.baseUrl}${syncConfig.checkPath}`;
@@ -36,7 +36,17 @@ const QUIT_WORDS = ["q", "quit", "exit", "batal"];
 const ASK_FLAGS = ["ask", "interactive", "prompt", "tanya"];
 const SERVER_FLAGS = ["server", "api", "serve", "http"];
 const HELP_FLAGS = ["help", "h", "usage"];
-const PUSH_OPTION_FLAGS = ["dry-run", "dryRun", "auto-commit", "autoCommit", "override"];
+const PUSH_OPTION_FLAGS = [
+  "dry-run",
+  "dryRun",
+  "auto-commit",
+  "autoCommit",
+  "override",
+  "per-day",
+  "perDay",
+  "range",
+  "one-range"
+];
 const PUSH_ARG_KEYS = [
   "db",
   "database",
@@ -47,7 +57,10 @@ const PUSH_ARG_KEYS = [
   "outlet",
   "outletCode",
   "batch-size",
-  "batchSize"
+  "batchSize",
+  "delay",
+  "day-delay",
+  "dayDelay"
 ];
 
 // ---------------------------------------------------------------------------
@@ -99,10 +112,16 @@ const usage = (exitCode = 0) => {
     "  node app.js --server                                   REST API saja (tanpa prompt)",
     "  node app.js --server --ask                             REST API + prompt push",
     "",
+    "Kalau --start dan --end berbeda tanggal, data dikirim PER TANGGAL (satu hari",
+    "satu request) dengan jeda 1 detik antar tanggal. Pakai --range kalau ingin",
+    "seluruh rentang dikirim sekaligus.",
+    "",
     "Opsi push:",
     "  --outlet=<code>    outletCode (default: SYNC_OUTLET_CODE atau nama database)",
     "  --batch-size=<n>   baris per request (default: SYNC_BATCH_SIZE / 200)",
-    "  --dry-run          hanya tampilkan payload contoh, tanpa request HTTP",
+    "  --delay=<ms>       jeda antar tanggal saat mode per tanggal (default: SYNC_DAY_DELAY_MS / 1000)",
+    "  --range            matikan mode per tanggal, kirim sekali untuk seluruh rentang",
+    "  --dry-run          hanya tampilkan rencana/payload contoh, tanpa request HTTP",
     "  --auto-commit      langsung commit ke transaction setelah staging",
     "  --override         paksa buat batch baru walau bill sama sudah pernah dikirim"
   ];
@@ -147,6 +166,9 @@ const isRealDate = (value) => {
 };
 
 const isDatabaseName = (value) => /^[A-Za-z0-9_.-]{1,64}$/.test(String(value || ""));
+
+// Jeda antar tanggal: angka milidetik, 0 = tanpa jeda.
+const isDelayMs = (value) => /^\d{1,7}$/.test(String(value === undefined ? "" : value).trim());
 
 // ---------------------------------------------------------------------------
 // Prompt interaktif (Enter = pakai nilai [default], q = batal)
@@ -265,6 +287,11 @@ const printPlan = ({ database, outletCode, startDate, endDate, options }) => {
   console.log(`Database   : ${database}`);
   console.log(`Outlet     : ${outletCode || database}`);
   console.log(`Rentang    : ${startDate} s/d ${endDate}`);
+  console.log(
+    options.perDay
+      ? `Mode kirim : per tanggal (1 hari 1 request, jeda ${options.delayMs} ms antar tanggal)`
+      : "Mode kirim : sekali kirim untuk seluruh rentang"
+  );
   console.log(`Tujuan     : POST ${ENDPOINT}`);
   console.log(`Dry run    : ${options.dryRun ? "ya (tidak ada request HTTP)" : "tidak"}`);
   console.log(`Auto commit: ${options.autoCommit ? "ya" : "tidak (admin yang commit)"}`);
@@ -277,16 +304,58 @@ const printPlan = ({ database, outletCode, startDate, endDate, options }) => {
   console.log("--------------------------------------------------");
 };
 
+const printDayResult = (day, index, total, options) => {
+  const prefix = `[${index + 1}/${total}] ${day.date}`;
+
+  if (day.empty) {
+    console.log(`${prefix} : tidak ada data, dilewati.`);
+  } else if (!day.ok) {
+    console.log(`${prefix} : GAGAL - ${day.message}`);
+  } else {
+    const duplicates = day.duplicateCount > 0 ? `, ${day.duplicateCount} batch duplikat` : "";
+    const skipped = day.skippedCount > 0 ? `, ${day.skippedCount} baris dilewati` : "";
+
+    console.log(
+      `${prefix} : ${day.rowCount} baris, ${day.batchCount} batch${duplicates}${skipped}, ` +
+        `${day.durationMs} ms`
+    );
+
+    if (Array.isArray(day.batchIds) && day.batchIds.length > 0) {
+      console.log(`           batchId: ${day.batchIds.join(", ")}`);
+    }
+  }
+
+  if (index < total - 1 && !options.dryRun && options.delayMs > 0) {
+    console.log(`           jeda ${options.delayMs} ms ...`);
+  }
+};
+
 // ---------------------------------------------------------------------------
 // Mode push (dulu scripts/push-check.js + scripts/push-check-interactive.js)
 // ---------------------------------------------------------------------------
 const runPushCli = async (args) => {
+  const delayInput =
+    args.delay !== undefined
+      ? args.delay
+      : args["day-delay"] !== undefined
+        ? args["day-delay"]
+        : args.dayDelay;
+
+  if (delayInput !== undefined && !isDelayMs(delayInput)) {
+    console.error("--delay harus angka 0 atau lebih (milidetik), contoh --delay=1000.");
+    usage(1);
+    return;
+  }
+
   const options = {
     outletCode: args.outlet || args.outletCode,
     batchSize: args["batch-size"] || args.batchSize,
     dryRun: isFlag(args["dry-run"] || args.dryRun),
     autoCommit: isFlag(args["auto-commit"] || args.autoCommit),
-    override: isFlag(args.override)
+    override: isFlag(args.override),
+    // Default: rentang multi-hari dikirim per tanggal; --range = sekali kirim.
+    singleRange: hasAnyFlag(args, ["range", "one-range"]),
+    delayMs: delayInput === undefined ? syncConfig.dayDelayMs : Number.parseInt(delayInput, 10)
   };
 
   let database = String(args.db || args.database || "").trim();
@@ -350,29 +419,88 @@ const runPushCli = async (args) => {
     }
   }
 
+  // Rentang lebih dari satu hari -> kirim per tanggal (kecuali --range).
+  options.perDay = !options.singleRange && startDate !== endDate;
+
   printPlan({ database, outletCode: options.outletCode, startDate, endDate, options });
 
-  const result = await pushChecks({
-    database,
-    startDate,
-    endDate,
-    outletCode: options.outletCode,
-    dryRun: options.dryRun,
-    autoCommit: options.autoCommit,
-    override: options.override,
-    batchSize: options.batchSize
-  });
+  let result;
+
+  if (options.perDay) {
+    result = await pushChecksPerDay({
+      database,
+      startDate,
+      endDate,
+      outletCode: options.outletCode,
+      dryRun: options.dryRun,
+      autoCommit: options.autoCommit,
+      override: options.override,
+      batchSize: options.batchSize,
+      delayMs: options.delayMs,
+      onDay: (day, index, total) => printDayResult(day, index, total, options)
+    });
+  } else {
+    result = await pushChecks({
+      database,
+      startDate,
+      endDate,
+      outletCode: options.outletCode,
+      dryRun: options.dryRun,
+      autoCommit: options.autoCommit,
+      override: options.override,
+      batchSize: options.batchSize
+    });
+  }
 
   console.log(JSON.stringify(result, null, 2));
+  console.log("");
 
   if (options.dryRun) {
-    console.log("");
+    if (options.perDay && result.failedDays > 0) {
+      const failedDates = result.days.filter((day) => !day.ok).map((day) => day.date);
+      console.log(`Dry run selesai, tetapi ${result.failedDays} tanggal gagal: ${failedDates.join(", ")}.`);
+      process.exitCode = 1;
+      return;
+    }
+
     console.log("Dry run selesai: tidak ada request HTTP. Jalankan tanpa --dry-run untuk mengirim.");
-  } else if (Array.isArray(result.batches) && result.batches.some((batch) => batch.duplicate)) {
-    console.log("");
+    return;
+  }
+
+  if (options.perDay) {
+    const notes = [];
+
+    if (result.emptyDays > 0) {
+      notes.push(`${result.emptyDays} tanggal tanpa data`);
+    }
+
+    if (result.duplicateCount > 0) {
+      notes.push(`${result.duplicateCount} batch duplikat (pakai --override kalau mau paksa)`);
+    }
+
+    console.log(
+      `Ringkasan: ${result.sentDays}/${result.dayCount} tanggal terkirim, ` +
+        `${result.rowCount} baris, ${result.batchCount} batch, ${result.durationMs} ms.`
+    );
+
+    if (notes.length > 0) {
+      console.log(`Catatan: ${notes.join("; ")}.`);
+    }
+
+    if (result.failedDays > 0) {
+      const failedDates = result.days.filter((day) => !day.ok).map((day) => day.date);
+      console.log(`GAGAL: ${result.failedDays} tanggal (${failedDates.join(", ")}). Jalankan ulang tanggal tersebut.`);
+      process.exitCode = 1;
+    } else {
+      console.log("Selesai. Serahkan batchId ke admin untuk commit (lihat DOC.md bagian 5).");
+    }
+
+    return;
+  }
+
+  if (Array.isArray(result.batches) && result.batches.some((batch) => batch.duplicate)) {
     console.log("Ada batch duplikat (data sama sudah pernah dikirim). Pakai --override kalau mau paksa.");
   } else {
-    console.log("");
     console.log("Selesai. Serahkan batchId ke admin untuk commit (lihat DOC.md bagian 5).");
   }
 };

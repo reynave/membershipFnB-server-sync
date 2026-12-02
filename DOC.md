@@ -166,6 +166,8 @@ SYNC_BATCH_SIZE=200
 SYNC_TIMEOUT_MS=20000
 SYNC_RETRY_COUNT=3
 SYNC_RETRY_DELAY_MS=1000
+# Jeda antar tanggal saat kirim per tanggal (1000 = 1 detik).
+SYNC_DAY_DELAY_MS=1000
 ```
 
 | Baris | Wajib | Penjelasan untuk operator |
@@ -177,6 +179,7 @@ SYNC_RETRY_DELAY_MS=1000
 | `SYNC_OUTLET_CODE` | tidak | Kalau diisi, semua push memakai outlet ini. Kalau kosong → nama database dipakai sebagai outlet (disarankan kosong). |
 | `SYNC_BATCH_SIZE` | tidak | Jumlah baris per kiriman (default 200). Jangan diubah kecuali diminta. |
 | `SYNC_TIMEOUT_MS`, `SYNC_RETRY_COUNT`, `SYNC_RETRY_DELAY_MS` | tidak | Pengaturan bila internet lambat: timeout, jumlah percobaan ulang, jeda antar percobaan. |
+| `SYNC_DAY_DELAY_MS` | tidak | Jeda antar tanggal saat kirim per tanggal (default `1000` = 1 detik). `0` = tanpa jeda. |
 
 > **Penting:** setiap kali `.env` diubah, **matikan lalu nyalakan ulang** app
 > epicExport. Perubahan `.env` tidak terbaca kalau app tidak di-restart.
@@ -306,8 +309,15 @@ hasil (dipotong):
 # tanggal tertentu
 node app.js --db=GTL_GADING_SERPONG --start=2026-09-15 --end=2026-09-15
 
-# rentang beberapa hari (semua hari di dalamnya ikut)
+# rentang beberapa hari -> dikirim PER TANGGAL, jeda 1 detik
+# 2026-09-01 dikirim, jeda, 2026-09-02 dikirim, jeda, ... 2026-09-30 dikirim
 node app.js --db=GTL_GADING_SERPONG --start=2026-09-01 --end=2026-09-30
+
+# rentang beberapa hari tapi mau sekali kirim (perilaku lama)
+node app.js --db=GTL_GADING_SERPONG --start=2026-09-01 --end=2026-09-30 --range
+
+# atur sendiri jeda antar tanggal (milidetik; 0 = tanpa jeda)
+node app.js --db=GTL_GADING_SERPONG --start=2026-09-01 --end=2026-09-30 --delay=2000
 
 # outlet berbeda dari nama database
 node app.js --db=GTL_GADING_SERPONG --start=$tgl --end=$tgl --outlet=GTL_GDS
@@ -316,14 +326,37 @@ node app.js --db=GTL_GADING_SERPONG --start=$tgl --end=$tgl --outlet=GTL_GDS
 node app.js --db=GTL_GADING_SERPONG --start=$tgl --end=$tgl --auto-commit
 ```
 
+Kalau `--start` dan `--end` berbeda, epicExport **tidak** mengirim seluruh rentang
+dalam satu payload. Setiap tanggal dikirim sendiri-sendiri (satu hari satu
+request), dengan jeda default 1 detik di antaranya, misalnya:
+
+```text
+[1/3] 2026-09-01 : 350 baris, 2 batch, 780 ms
+           batchId: 128, 129
+           jeda 1000 ms ...
+[2/3] 2026-09-02 : tidak ada data, dilewati.
+           jeda 1000 ms ...
+[3/3] 2026-09-03 : 280 baris, 1 batch, 620 ms
+           batchId: 130
+Ringkasan: 2/3 tanggal terkirim, 630 baris, 3 batch, 2410 ms.
+```
+
+Tanggal yang tidak ada transaksinya dilewati (bukan error). Kalau satu tanggal
+gagal (mis. server menolak), tanggal berikutnya tetap dikirim dan di akhir
+muncul daftar tanggal yang gagal — jalankan ulang tanggal tersebut saja. Kalau
+koneksi database putus, proses berhenti lebih awal dan tanggal yang belum
+diproses ikut dilaporkan.
+
 Daftar opsi lengkap:
 
 | Opsi | Arti |
 |---|---|
 | `--db=<nama>` | Nama database toko (wajib). |
-| `--start=<YYYY-MM-DD>`, `--end=<YYYY-MM-DD>` | Rentang tanggal check (wajib, inklusif). |
+| `--start=<YYYY-MM-DD>`, `--end=<YYYY-MM-DD>` | Rentang tanggal check (wajib, inklusif). Beda tanggal = dikirim per tanggal. |
 | `--outlet=<kode>` | Awalan bill kalau berbeda dari nama database. |
 | `--batch-size=<n>` | Baris per kiriman; default 200. |
+| `--delay=<ms>` | Jeda antar tanggal saat mode per tanggal; default `SYNC_DAY_DELAY_MS` (1000 ms). |
+| `--range` | Matikan mode per tanggal: seluruh rentang dikirim dalam satu proses. |
 | `--dry-run` | Simulasi, tidak mengirim. |
 | `--auto-commit` | Kirim lalu langsung commit (hanya kalau tidak ada `ERROR`). |
 | `--override` | Paksa kirim walau data yang sama pernah dikirim sebelumnya. |

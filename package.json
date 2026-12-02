@@ -8,7 +8,8 @@
     "dev": "nodemon app.js --server",
     "push": "node app.js --ask",
     "push:ask": "node app.js --ask",
-    "push:member": "node member.js"
+    "push:member": "node member.js",
+    "auto": "node autoSync.js"
   },
   "dependencies": {
     "cors": "^2.8.6",

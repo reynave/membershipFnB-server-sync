@@ -287,8 +287,229 @@ const pushChecks = async ({
   };
 };
 
+// ---------------------------------------------------------------------------
+// Daftar tanggal (YYYY-MM-DD) dari startDate s/d endDate, inklusif.
+// ---------------------------------------------------------------------------
+const listDates = (startDate, endDate) => {
+  const start = new Date(`${startDate}T00:00:00Z`);
+  const end = new Date(`${endDate}T00:00:00Z`);
+
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || start > end) {
+    return [];
+  }
+
+  const dates = [];
+
+  for (let cursor = start; cursor <= end; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
+    dates.push(cursor.toISOString().slice(0, 10));
+  }
+
+  return dates;
+};
+
+// Error yang membuat tanggal-tanggal berikutnya pasti gagal juga (koneksi DB
+// putus / server membership mati) -> loop per tanggal dihentikan lebih awal.
+const isStopTheLineError = (error) => {
+  if (!error) {
+    return false;
+  }
+
+  if (Number(error.statusCode) >= 500) {
+    return true;
+  }
+
+  return /Gagal koneksi ke database|Login failed|ECONNREFUSED|Failed to connect|Timeout \d+ms saat menghubungi/i.test(
+    String(error.message || "")
+  );
+};
+
+/**
+ * Push per tanggal: satu hari satu kali pushChecks(), dengan jeda `delayMs`
+ * (default SYNC_DAY_DELAY_MS / 1000 ms) di antara tanggal.
+ *
+ * Contoh: start=2026-10-01 end=2026-10-03
+ *   2026-10-01 -> kirim, jeda 1 detik
+ *   2026-10-02 -> kirim, jeda 1 detik
+ *   2026-10-03 -> kirim, selesai
+ *
+ * Tanggal tanpa transaksi dilewati (bukan error). `onDay(entry, index, total)`
+ * dipanggil setiap tanggal selesai diproses supaya CLI bisa mencetak progres.
+ */
+const pushChecksPerDay = async ({
+  database,
+  startDate,
+  endDate,
+  outletCode,
+  dryRun,
+  autoCommit,
+  override,
+  batchSize,
+  delayMs,
+  onDay
+} = {}) => {
+  const dates = listDates(startDate, endDate);
+
+  if (dates.length === 0) {
+    throw createHttpError(`Rentang tanggal tidak valid: ${startDate} s/d ${endDate}.`, 400);
+  }
+
+  const parsedDelay = Number(delayMs);
+  const wait = Number.isFinite(parsedDelay) && parsedDelay >= 0 ? parsedDelay : syncConfig.dayDelayMs;
+  const startedAt = Date.now();
+  const days = [];
+  let fatalError = null;
+
+  for (let index = 0; index < dates.length; index += 1) {
+    const date = dates[index];
+    const dayStartedAt = Date.now();
+    let entry;
+
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      const result = await pushChecks({
+        database,
+        startDate: date,
+        endDate: date,
+        outletCode,
+        dryRun,
+        autoCommit,
+        override,
+        batchSize
+      });
+
+      const batches = Array.isArray(result.batches) ? result.batches : [];
+
+      entry = {
+        date,
+        ok: true,
+        empty: (result.rowCount || 0) === 0,
+        rowCount: result.rowCount || 0,
+        batchCount: dryRun ? result.batchCount || 0 : batches.length,
+        duplicateCount: batches.filter((batch) => batch.duplicate).length,
+        skippedCount: result.skippedCount || 0,
+        batchIds: batches.map((batch) => batch.batchId).filter(Boolean),
+        durationMs: Date.now() - dayStartedAt
+      };
+    } catch (error) {
+      const message = error && error.message ? error.message : String(error);
+
+      // Tanggal tanpa transaksi: bukan kegagalan.
+      if (/Tidak ada baris check/i.test(message)) {
+        entry = {
+          date,
+          ok: true,
+          empty: true,
+          rowCount: 0,
+          batchCount: 0,
+          duplicateCount: 0,
+          skippedCount: 0,
+          batchIds: [],
+          durationMs: Date.now() - dayStartedAt,
+          message
+        };
+      } else {
+        entry = {
+          date,
+          ok: false,
+          empty: false,
+          rowCount: 0,
+          batchCount: 0,
+          duplicateCount: 0,
+          skippedCount: 0,
+          batchIds: [],
+          durationMs: Date.now() - dayStartedAt,
+          message
+        };
+
+        if (isStopTheLineError(error)) {
+          fatalError = error;
+        }
+      }
+    }
+
+    days.push(entry);
+
+    if (typeof onDay === "function") {
+      onDay(entry, index, dates.length);
+    }
+
+    // Jeda antar tanggal (tidak perlu saat dry run / tanggal terakhir).
+    const isLast = index === dates.length - 1;
+
+    if (!isLast && !fatalError && !dryRun && wait > 0) {
+      // eslint-disable-next-line no-await-in-loop
+      await sleep(wait);
+    }
+
+    if (fatalError) {
+      break;
+    }
+  }
+
+  const total = (key, predicate) =>
+    days.reduce((sum, day) => (predicate(day) ? sum + (day[key] || 0) : sum), 0);
+
+  const sentDays = days.filter((day) => day.ok && !day.empty);
+  const emptyDays = days.filter((day) => day.empty);
+  const failedDays = days.filter((day) => !day.ok);
+
+  const summary = {
+    database,
+    outletCode: String(outletCode || syncConfig.outletCode || database || "").trim(),
+    startDate,
+    endDate,
+    perDay: true,
+    dayCount: dates.length,
+    sentDays: sentDays.length,
+    emptyDays: emptyDays.length,
+    failedDays: failedDays.length,
+    rowCount: total("rowCount", (day) => day.ok),
+    batchCount: total("batchCount", (day) => day.ok),
+    duplicateCount: total("duplicateCount", (day) => day.ok),
+    skippedCount: total("skippedCount", (day) => day.ok),
+    delayMs: dryRun ? 0 : wait,
+    durationMs: Date.now() - startedAt,
+    days
+  };
+
+  if (days.length < dates.length) {
+    summary.stoppedEarly = true;
+    summary.notProcessedDates = dates.slice(days.length);
+  }
+
+  if (dryRun) {
+    summary.dryRun = true;
+  }
+
+  // Koneksi putus / server membership mati: hentikan seluruh proses (dry run pun
+  // ikut gagal supaya masalahnya tidak tersembunyi).
+  if (fatalError) {
+    const error = createHttpError(
+      `Sync dihentikan pada tanggal ${days[days.length - 1].date}: ${fatalError.message}`,
+      Number(fatalError.statusCode) >= 500 ? fatalError.statusCode : 502
+    );
+    error.summary = summary;
+    throw error;
+  }
+
+  if (dryRun) {
+    return summary;
+  }
+
+  if (sentDays.length === 0 && failedDays.length === 0) {
+    throw createHttpError(
+      "Tidak ada baris check yang bisa dikirim pada rentang tanggal tersebut.",
+      404
+    );
+  }
+
+  return summary;
+};
+
 module.exports = {
   pushChecks,
+  pushChecksPerDay,
+  listDates,
   buildBill,
   buildCheckUid
 };

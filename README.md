@@ -36,7 +36,13 @@ SYNC_MEMBER_BATCH_SIZE=200
 SYNC_TIMEOUT_MS=20000
 SYNC_RETRY_COUNT=3
 SYNC_RETRY_DELAY_MS=1000
+# Jeda antar tanggal saat push per tanggal (1000 = 1 detik, 0 = tanpa jeda)
+SYNC_DAY_DELAY_MS=1000
 ```
+
+> Rentang multi-hari (`--start` ≠ `--end`) dikirim **per tanggal**: satu hari satu
+> request, jeda `SYNC_DAY_DELAY_MS` antar tanggal. Pakai `--range` untuk
+> mengirim seluruh rentang sekaligus, atau `--delay=<ms>` untuk mengubah jeda.
 
 Menjalankan:
 

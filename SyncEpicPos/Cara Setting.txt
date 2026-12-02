@@ -1,0 +1,10 @@
+1. buka file .env
+2. ganti ke akses database sql server anda
+contoh :
+DB_USER=sa
+DB_PASSWORD=HEI_ANTEN_ANTEK_ASING
+DB_PORT=1433
+
+3. save
+4. jalakan app.exe untuk push data ke server membership
+5. member.exe untuk upload data member ke server
