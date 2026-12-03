@@ -25,9 +25,24 @@ const cors = require("cors");
 
 const apiRoutes = require("./src/routes");
 const { closePools } = require("./src/config/db");
+const { createAppLogger, formatStamp } = require("./src/helpers/appLogger");
 const errorHandler = require("./src/middleware/errorHandler");
 const syncConfig = require("./src/config/sync");
 const { pushChecks, pushChecksPerDay } = require("./src/services/membershipSync.service");
+
+// Semua proses app.js ditulis ke logs/appLog-YYYY-MM-DD HHmm (folder dibuat
+// otomatis). Console tetap tercetak seperti biasa.
+const logger = createAppLogger();
+
+// Error + stack trace: pesan singkat untuk operator, stack untuk penelusuran.
+const logError = (label, error) => {
+  const message = error && error.message ? error.message : String(error);
+  logger.error(`${label}: ${message}`);
+
+  if (error && error.stack) {
+    logger.error(error.stack);
+  }
+};
 
 const PORT = Number(process.env.PORT) || 5000;
 const ENDPOINT = `${syncConfig.baseUrl}${syncConfig.checkPath}`;
@@ -282,51 +297,51 @@ const createPrompter = () => {
 };
 
 const printPlan = ({ database, outletCode, startDate, endDate, options }) => {
-  console.log("");
-  console.log("--- Rencana push ---------------------------------");
-  console.log(`Database   : ${database}`);
-  console.log(`Outlet     : ${outletCode || database}`);
-  console.log(`Rentang    : ${startDate} s/d ${endDate}`);
-  console.log(
+  logger.log("");
+  logger.log("--- Rencana push ---------------------------------");
+  logger.log(`Database   : ${database}`);
+  logger.log(`Outlet     : ${outletCode || database}`);
+  logger.log(`Rentang    : ${startDate} s/d ${endDate}`);
+  logger.log(
     options.perDay
       ? `Mode kirim : per tanggal (1 hari 1 request, jeda ${options.delayMs} ms antar tanggal)`
       : "Mode kirim : sekali kirim untuk seluruh rentang"
   );
-  console.log(`Tujuan     : POST ${ENDPOINT}`);
-  console.log(`Dry run    : ${options.dryRun ? "ya (tidak ada request HTTP)" : "tidak"}`);
-  console.log(`Auto commit: ${options.autoCommit ? "ya" : "tidak (admin yang commit)"}`);
+  logger.log(`Tujuan     : POST ${ENDPOINT}`);
+  logger.log(`Dry run    : ${options.dryRun ? "ya (tidak ada request HTTP)" : "tidak"}`);
+  logger.log(`Auto commit: ${options.autoCommit ? "ya" : "tidak (admin yang commit)"}`);
   if (options.override) {
-    console.log("Override   : ya (buat batch baru walau duplikat)");
+    logger.log("Override   : ya (buat batch baru walau duplikat)");
   }
   if (options.batchSize) {
-    console.log(`Batch size : ${options.batchSize}`);
+    logger.log(`Batch size : ${options.batchSize}`);
   }
-  console.log("--------------------------------------------------");
+  logger.log("--------------------------------------------------");
 };
 
 const printDayResult = (day, index, total, options) => {
   const prefix = `[${index + 1}/${total}] ${day.date}`;
 
   if (day.empty) {
-    console.log(`${prefix} : tidak ada data, dilewati.`);
+    logger.log(`${prefix} : tidak ada data, dilewati.`);
   } else if (!day.ok) {
-    console.log(`${prefix} : GAGAL - ${day.message}`);
+    logger.error(`${prefix} : GAGAL - ${day.message}`);
   } else {
     const duplicates = day.duplicateCount > 0 ? `, ${day.duplicateCount} batch duplikat` : "";
     const skipped = day.skippedCount > 0 ? `, ${day.skippedCount} baris dilewati` : "";
 
-    console.log(
+    logger.log(
       `${prefix} : ${day.rowCount} baris, ${day.batchCount} batch${duplicates}${skipped}, ` +
         `${day.durationMs} ms`
     );
 
     if (Array.isArray(day.batchIds) && day.batchIds.length > 0) {
-      console.log(`           batchId: ${day.batchIds.join(", ")}`);
+      logger.log(`           batchId: ${day.batchIds.join(", ")}`);
     }
   }
 
   if (index < total - 1 && !options.dryRun && options.delayMs > 0) {
-    console.log(`           jeda ${options.delayMs} ms ...`);
+    logger.log(`           jeda ${options.delayMs} ms ...`);
   }
 };
 
@@ -342,7 +357,7 @@ const runPushCli = async (args) => {
         : args.dayDelay;
 
   if (delayInput !== undefined && !isDelayMs(delayInput)) {
-    console.error("--delay harus angka 0 atau lebih (milidetik), contoh --delay=1000.");
+    logger.error("--delay harus angka 0 atau lebih (milidetik), contoh --delay=1000.");
     usage(1);
     return;
   }
@@ -366,23 +381,23 @@ const runPushCli = async (args) => {
 
   if (!needsPrompt) {
     if (!isDatabaseName(database) || !isRealDate(startDate) || !isRealDate(endDate)) {
-      console.error("Argumen tidak valid. --db tidak boleh kosong, tanggal harus YYYY-MM-DD.");
+      logger.error("Argumen tidak valid. --db tidak boleh kosong, tanggal harus YYYY-MM-DD.");
       usage(1);
       return;
     }
 
     if (startDate > endDate) {
-      console.error(`--start (${startDate}) tidak boleh lebih besar dari --end (${endDate}).`);
+      logger.error(`--start (${startDate}) tidak boleh lebih besar dari --end (${endDate}).`);
       process.exitCode = 1;
       return;
     }
   }
 
   if (needsPrompt) {
-    console.log("=== Push check EpixPOS ke staging membership ===");
-    console.log(`Tujuan: POST ${ENDPOINT}`);
-    console.log("Tekan Enter untuk memakai nilai dalam [ ], ketik q untuk batal.");
-    console.log("");
+    logger.log("=== Push check EpixPOS ke staging membership ===");
+    logger.log(`Tujuan: POST ${ENDPOINT}`);
+    logger.log("Tekan Enter untuk memakai nilai dalam [ ], ketik q untuk batal.");
+    logger.log("");
 
     const prompter = createPrompter();
 
@@ -405,7 +420,7 @@ const runPushCli = async (args) => {
       }
 
       while (database && startDate && endDate && startDate > endDate) {
-        console.log(`  Tanggal akhir (${endDate}) lebih kecil dari tanggal mulai (${startDate}).`);
+        logger.log(`  Tanggal akhir (${endDate}) lebih kecil dari tanggal mulai (${startDate}).`);
         // eslint-disable-next-line no-await-in-loop
         endDate = await prompter.askDate("Tanggal akhir", startDate);
       }
@@ -414,7 +429,7 @@ const runPushCli = async (args) => {
     }
 
     if (!database || !startDate || !endDate) {
-      console.log("Dibatalkan. Tidak ada data yang dikirim.");
+      logger.log("Dibatalkan. Tidak ada data yang dikirim.");
       return;
     }
   }
@@ -452,18 +467,20 @@ const runPushCli = async (args) => {
     });
   }
 
-  console.log(JSON.stringify(result, null, 2));
-  console.log("");
+  logger.log(JSON.stringify(result, null, 2));
+  logger.log("");
 
   if (options.dryRun) {
     if (options.perDay && result.failedDays > 0) {
       const failedDates = result.days.filter((day) => !day.ok).map((day) => day.date);
-      console.log(`Dry run selesai, tetapi ${result.failedDays} tanggal gagal: ${failedDates.join(", ")}.`);
+      logger.error(
+        `Dry run selesai, tetapi ${result.failedDays} tanggal gagal: ${failedDates.join(", ")}.`
+      );
       process.exitCode = 1;
       return;
     }
 
-    console.log("Dry run selesai: tidak ada request HTTP. Jalankan tanpa --dry-run untuk mengirim.");
+    logger.log("Dry run selesai: tidak ada request HTTP. Jalankan tanpa --dry-run untuk mengirim.");
     return;
   }
 
@@ -478,30 +495,32 @@ const runPushCli = async (args) => {
       notes.push(`${result.duplicateCount} batch duplikat (pakai --override kalau mau paksa)`);
     }
 
-    console.log(
+    logger.log(
       `Ringkasan: ${result.sentDays}/${result.dayCount} tanggal terkirim, ` +
         `${result.rowCount} baris, ${result.batchCount} batch, ${result.durationMs} ms.`
     );
 
     if (notes.length > 0) {
-      console.log(`Catatan: ${notes.join("; ")}.`);
+      logger.log(`Catatan: ${notes.join("; ")}.`);
     }
 
     if (result.failedDays > 0) {
       const failedDates = result.days.filter((day) => !day.ok).map((day) => day.date);
-      console.log(`GAGAL: ${result.failedDays} tanggal (${failedDates.join(", ")}). Jalankan ulang tanggal tersebut.`);
+      logger.error(
+        `GAGAL: ${result.failedDays} tanggal (${failedDates.join(", ")}). Jalankan ulang tanggal tersebut.`
+      );
       process.exitCode = 1;
     } else {
-      console.log("Selesai. Serahkan batchId ke admin untuk commit (lihat DOC.md bagian 5).");
+      logger.log("Selesai. Serahkan batchId ke admin untuk commit (lihat DOC.md bagian 5).");
     }
 
     return;
   }
 
   if (Array.isArray(result.batches) && result.batches.some((batch) => batch.duplicate)) {
-    console.log("Ada batch duplikat (data sama sudah pernah dikirim). Pakai --override kalau mau paksa.");
+    logger.warn("Ada batch duplikat (data sama sudah pernah dikirim). Pakai --override kalau mau paksa.");
   } else {
-    console.log("Selesai. Serahkan batchId ke admin untuk commit (lihat DOC.md bagian 5).");
+    logger.log("Selesai. Serahkan batchId ke admin untuk commit (lihat DOC.md bagian 5).");
   }
 };
 
@@ -510,6 +529,28 @@ const runPushCli = async (args) => {
 // ---------------------------------------------------------------------------
 const createApp = () => {
   const app = express();
+
+  // Catat setiap request REST API (status + durasi) supaya kalau ada error dari
+  // aplikasi pemanggil, jejaknya ada di log.
+  app.use((req, res, next) => {
+    const requestStartedAt = Date.now();
+
+    res.on("finish", () => {
+      const line =
+        `[HTTP] ${req.method} ${req.originalUrl} -> ${res.statusCode} ` +
+        `(${Date.now() - requestStartedAt} ms)`;
+
+      if (res.statusCode >= 500) {
+        logger.error(line);
+      } else if (res.statusCode >= 400) {
+        logger.warn(line);
+      } else {
+        logger.log(line);
+      }
+    });
+
+    next();
+  });
 
   app.use(cors());
   app.use(express.json());
@@ -527,12 +568,14 @@ const createApp = () => {
 
 const startServer = () => {
   const server = createApp().listen(PORT, () => {
-    console.log(`[Server] SQL Server read-only API running on http://localhost:${PORT}`);
-    console.log(`[Test] http://localhost:${PORT}/api/GTL_GADING_SERPONG/check?startDate=2026-09-15&endDate=2026-09-16`);
+    logger.log(`[Server] SQL Server read-only API running on http://localhost:${PORT}`);
+    logger.log(`[Test] http://localhost:${PORT}/api/GTL_GADING_SERPONG/check?startDate=2026-09-15&endDate=2026-09-16`);
   });
 
   server.on("error", (error) => {
-    console.error("[Server]", error.code === "EADDRINUSE" ? `Port ${PORT} sudah dipakai` : error.message);
+    logger.error(
+      error.code === "EADDRINUSE" ? `[Server] Port ${PORT} sudah dipakai` : `[Server] ${error.message}`
+    );
     process.exitCode = 1;
   });
 
@@ -540,9 +583,10 @@ const startServer = () => {
 };
 
 const shutdown = (server, signal) => {
-  console.log(`[Server] ${signal} received, shutting down...`);
+  logger.log(`[Server] ${signal} received, shutting down...`);
   server.close(async () => {
     await closePools();
+    logger.log("[Server] Server ditutup.");
     process.exit(0);
   });
 };
@@ -559,6 +603,11 @@ const main = async () => {
     return;
   }
 
+  // Banner sesi: memudahkan mencari log proses tertentu (file per jam-menit start).
+  logger.log(`=== app.js dijalankan ${formatStamp(new Date())} ===`);
+  logger.log(`Log file : ${logger.filePath()}`);
+  logger.log(`Argumen  : ${argv.length > 0 ? argv.join(" ") : "(tanpa argumen: mode push interaktif)"}`);
+
   const wantServer = hasAnyFlag(args, SERVER_FLAGS);
   const wantsPush =
     hasAnyFlag(args, ASK_FLAGS) ||
@@ -567,7 +616,7 @@ const main = async () => {
     (!wantServer && argv.length === 0);
 
   if (!wantsPush && !wantServer) {
-    console.error("Opsi tidak dikenali.");
+    logger.error("Opsi tidak dikenali.");
     usage(1);
     return;
   }
@@ -579,7 +628,7 @@ const main = async () => {
     process.on("SIGTERM", () => shutdown(server, "SIGTERM"));
   } else {
     const cancel = (signal) => {
-      console.log(`\nDibatalkan (${signal}). Tidak ada data yang dikirim.`);
+      logger.log(`\nDibatalkan (${signal}). Tidak ada data yang dikirim.`);
       process.exit(130);
     };
 
@@ -588,7 +637,7 @@ const main = async () => {
   }
 
   if (!wantsPush) {
-    console.log("[Mode] REST API aktif. Push tidak dijalankan (tidak ada --ask / argumen push).");
+    logger.log("[Mode] REST API aktif. Push tidak dijalankan (tidak ada --ask / argumen push).");
     return;
   }
 
@@ -599,7 +648,7 @@ const main = async () => {
       throw error;
     }
 
-    console.error(`push-check failed: ${error.message}`);
+    logError("push-check failed", error);
   } finally {
     if (!server) {
       await closePools().catch(() => {});
@@ -608,8 +657,19 @@ const main = async () => {
 };
 
 if (require.main === module) {
+  // Error yang lolos dari semua handler tetap dicatat dulu sebelum proses berhenti.
+  process.on("uncaughtException", (error) => {
+    logError("uncaughtException", error);
+    process.exit(1);
+  });
+
+  process.on("unhandledRejection", (reason) => {
+    logError("unhandledRejection", reason instanceof Error ? reason : new Error(String(reason)));
+    process.exitCode = 1;
+  });
+
   main().catch((error) => {
-    console.error(`push-check failed: ${error.message}`);
+    logError("push-check failed", error);
     process.exitCode = 1;
   });
 }

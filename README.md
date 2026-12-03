@@ -66,6 +66,8 @@ prompt push (`node app.js --server --ask`). Tabel mode lengkap ada di
 epicExport/
 ├── app.js                          # entry tunggal: mode push (default) + mode --server (Express)
 ├── member.js                       # CLI push member: node member.js --db=<db> [--batch-size] [--dry-run]
+├── autoSync.js                     # auto sync harian: node autoSync.js --db=<db> --time=<HH:MM:SS>
+├── logs/                           # dibuat otomatis: sync-YYYY-MM-DD.txt (autoSync) + appLog-YYYY-MM-DD HHmm (app.js)
 ├── .env
 ├── scripts/
 │   ├── push-check.js               # (lama) CLI push; opsi sama, sekarang ada di app.js
@@ -82,7 +84,10 @@ epicExport/
     ├── services/memberSync.service.js      # push Member -> /api/admin/sync/epicPos/members
     ├── helpers/httpError.js        # error dengan statusCode
     ├── helpers/response.js         # format response success/fail
-    └── middleware/errorHandler.js  # handler error terakhir
+    ├── helpers/fileLogger.js       # inti logger file: prefix tanggal+jam, folder logs/ otomatis
+    ├── helpers/appLogger.js        # log app.js -> logs/appLog-YYYY-MM-DD HHmm (+ console)
+    ├── helpers/syncLogger.js       # log autoSync.js -> logs/sync-YYYY-MM-DD.txt (+ console)
+    └── middleware/errorHandler.js  # handler error terakhir (5xx + stack ke log app.js)
 ```
 
 ## Endpoint OP_MonthlyCheck
@@ -300,6 +305,75 @@ Test offline push member (tanpa SQL Server & tanpa server membership):
 ```powershell
 node scripts/test-push-member.js
 ```
+
+## Auto sync harian + log (`autoSync.js`)
+
+`autoSync.js` jalan terus dan push otomatis tiap hari:
+
+```bash
+node autoSync.js                                    # ditanya database + jam sync
+node autoSync.js --db=GTL_GADING_SERPONG --time=23:00:00
+node autoSync.js --db=GTL_GADING_SERPONG --time=23:00:00 --once --dry-run   # uji sekali
+```
+
+Setiap proses (mulai jalan, rencana, jadwal tiba, progres per tanggal, hasil,
+error, berhenti) otomatis ditulis ke **`logs/sync-YYYY-MM-DD.txt`**. Folder
+`logs/` dibuat otomatis di folder tempat proses dijalankan (sama seperti `.env`,
+lihat `BUILD-EXE.md`), dan nama file mengikuti tanggal hari ini sehingga aplikasi
+yang jalan terus otomatis pindah file saat lewat tengah malam.
+
+Contoh isi file (setiap baris berawalan tanggal + jam):
+
+```text
+[2026-12-03 23:00:00] === Auto sync dijalankan 2026-12-03 23:00:00 ===
+[2026-12-03 23:00:00] Log file : C:\epicExport\logs\sync-2026-12-03.txt
+[2026-12-03 23:00:00] [AutoSync] Aktif. Database GTL_GADING_SERPONG, sync harian jam 23:00:00, ...
+[2026-12-03 23:00:00] [AutoSync] Menjalankan sync (jadwal 23:00:00).
+[2026-12-03 23:00:02]   [1/1] 2026-12-03 : 812 baris, 1 batch, 1.850 ms
+[2026-12-03 23:00:02] [AutoSync] Selesai: 812 baris, 1 batch, 0 duplikat, 1.902 ms.
+```
+
+Baris detak tiap menit (`[HH:MM] Menunggu jadwal sync ...`) hanya tampil di
+console supaya file log tidak dipenuhi 1.440 baris per hari. Gagal menulis log
+tidak pernah menggagalkan proses sync (hanya satu peringatan di console).
+
+## Log `app.js` (`logs/appLog-YYYY-MM-DD HHmm`)
+
+`app.js` — mode push maupun `--server` — juga mencatat setiap prosesnya ke
+**`logs/appLog-YYYY-MM-DD HHmm`**. Nama file memakai tanggal + jam:menit saat
+aplikasi dijalankan, jadi setiap kali `node app.js` / `app.exe` dijalankan ada
+file log sendiri dan error bisa dilacak per sesi. Folder `logs/` dibuat otomatis
+di folder tempat proses dijalankan (sama seperti `.env`, lihat `BUILD-EXE.md`);
+semua logger dalam satu proses menulis ke file yang sama.
+
+Yang dicatat:
+
+- banner sesi: waktu mulai, path log, argumen yang dipakai;
+- rencana push, progres per tanggal, ringkasan hasil (termasuk JSON), dry run;
+- request REST API saat `--server`: `[HTTP] GET /api/... -> 200 (12 ms)`,
+  `[WARN]` untuk 4xx dan `[ERROR]` untuk 5xx;
+- error + stack trace: gagal koneksi DB, push gagal, `uncaughtException`,
+  `unhandledRejection`;
+- SIGINT/SIGTERM (push dibatalkan, server ditutup).
+
+Contoh isi file:
+
+```text
+[2026-12-03 14:21:31] === app.js dijalankan 2026-12-03 14:21:31 ===
+[2026-12-03 14:21:31] Log file : C:\epicExport\logs\appLog-2026-12-03 1421
+[2026-12-03 14:21:31] Argumen  : --db=GTL_GADING_SERPONG --start=2026-12-01 --end=2026-12-03
+[2026-12-03 14:21:31] --- Rencana push ---------------------------------
+[2026-12-03 14:21:31] Database   : GTL_GADING_SERPONG
+[2026-12-03 14:21:43] [HTTP] GET /api/GTL_GADING_SERPONG/check -> 200 (37 ms)
+[2026-12-03 14:21:43] [WARN] [HTTP] GET /tidak-ada -> 404 (0 ms)
+[2026-12-03 14:21:43] [ERROR] [API] GET /api/LAIN/check - Gagal koneksi ke database "LAIN": Login failed for user 'sa'.
+[2026-12-03 14:21:43] [ERROR]     at createHttpError (C:\epicExport\src\helpers\httpError.js:3:17)
+```
+
+`--help` atau argumen tidak valid tidak meninggalkan folder `logs/`, dan gagal
+menulis log tidak pernah menggagalkan proses (hanya satu peringatan di console).
+Dua proses yang dijalankan pada menit yang sama menulis ke file yang sama
+(ditambahkan, tidak menimpa).
 
 ## Response error
 

@@ -28,7 +28,12 @@ const readline = require("readline");
 
 const { closePools } = require("./src/config/db");
 const syncConfig = require("./src/config/sync");
+const { createSyncLogger } = require("./src/helpers/syncLogger");
 const { pushChecksPerDay } = require("./src/services/membershipSync.service");
+
+// Semua proses auto sync ditulis ke logs/sync-YYYY-MM-DD.txt (folder dibuat
+// otomatis). Console tetap tercetak seperti biasa.
+const logger = createSyncLogger();
 
 const ENDPOINT = `${syncConfig.baseUrl}${syncConfig.checkPath}`;
 // Dipakai kalau AUTO_SYNC_TIME di .env kosong / formatnya tidak valid.
@@ -313,29 +318,29 @@ const printPlan = ({ database, syncTime, options }) => {
   const rangeNote =
     options.daysBack > 0 ? `hari ini + ${options.daysBack} hari sebelumnya` : "hari ini";
 
-  console.log("");
-  console.log("--- Rencana auto sync ----------------------------");
-  console.log(`Database    : ${database}`);
-  console.log(`Outlet      : ${options.outletCode || syncConfig.outletCode || database}`);
-  console.log(`Jam sync    : ${syncTime} setiap hari`);
-  console.log(`Rentang     : ${startDate} s/d ${endDate} (${rangeNote}, otomatis)`);
-  console.log(`Tujuan      : POST ${ENDPOINT}`);
-  console.log(`Dry run     : ${options.dryRun ? "ya (tidak ada request HTTP)" : "tidak"}`);
-  console.log(`Auto commit : ${options.autoCommit ? "ya" : "tidak (admin yang commit)"}`);
+  logger.log("");
+  logger.log("--- Rencana auto sync ----------------------------");
+  logger.log(`Database    : ${database}`);
+  logger.log(`Outlet      : ${options.outletCode || syncConfig.outletCode || database}`);
+  logger.log(`Jam sync    : ${syncTime} setiap hari`);
+  logger.log(`Rentang     : ${startDate} s/d ${endDate} (${rangeNote}, otomatis)`);
+  logger.log(`Tujuan      : POST ${ENDPOINT}`);
+  logger.log(`Dry run     : ${options.dryRun ? "ya (tidak ada request HTTP)" : "tidak"}`);
+  logger.log(`Auto commit : ${options.autoCommit ? "ya" : "tidak (admin yang commit)"}`);
   if (options.override) {
-    console.log("Override    : ya (buat batch baru walau duplikat)");
+    logger.log("Override    : ya (buat batch baru walau duplikat)");
   }
   if (options.batchSize) {
-    console.log(`Batch size  : ${options.batchSize}`);
+    logger.log(`Batch size  : ${options.batchSize}`);
   }
   if (options.once) {
-    console.log("Mode        : sekali jalan (--once)");
+    logger.log("Mode        : sekali jalan (--once)");
   } else if (options.runNow) {
-    console.log(`Sync berikut: sekarang, lalu ${nextRunLabel(syncTime)}`);
+    logger.log(`Sync berikut: sekarang, lalu ${nextRunLabel(syncTime)}`);
   } else {
-    console.log(`Sync berikut: ${nextRunLabel(syncTime)}`);
+    logger.log(`Sync berikut: ${nextRunLabel(syncTime)}`);
   }
-  console.log("--------------------------------------------------");
+  logger.log("--------------------------------------------------");
 };
 
 // ---------------------------------------------------------------------------
@@ -346,10 +351,10 @@ const runSyncCycle = async ({ database, options, trigger }) => {
   const { startDate, endDate } = buildRange(options.daysBack);
   const startedAt = new Date();
 
-  console.log("");
-  console.log(`--- Sync ${formatStamp(startedAt)} (${trigger}) ---`);
-  console.log(`Database : ${database}`);
-  console.log(`Rentang  : ${startDate} s/d ${endDate}`);
+  logger.log("");
+  logger.log(`--- Sync ${formatStamp(startedAt)} (${trigger}) ---`);
+  logger.log(`Database : ${database}`);
+  logger.log(`Rentang  : ${startDate} s/d ${endDate}`);
 
   const result = await pushChecksPerDay({
     database,
@@ -366,34 +371,34 @@ const runSyncCycle = async ({ database, options, trigger }) => {
       const prefix = `  [${index + 1}/${total}] ${day.date}`;
 
       if (day.empty) {
-        console.log(`${prefix} : tidak ada data, dilewati.`);
+        logger.log(`${prefix} : tidak ada data, dilewati.`);
       } else if (!day.ok) {
-        console.log(`${prefix} : GAGAL - ${day.message}`);
+        logger.log(`${prefix} : GAGAL - ${day.message}`);
       } else {
-        console.log(
+        logger.log(
           `${prefix} : ${day.rowCount} baris, ${day.batchCount} batch, ${day.durationMs} ms`
         );
       }
     }
   });
 
-  console.log(JSON.stringify(result, null, 2));
+  logger.log(JSON.stringify(result, null, 2));
 
   if (options.dryRun) {
-    console.log("[AutoSync] Dry run: tidak ada request HTTP.");
+    logger.log("[AutoSync] Dry run: tidak ada request HTTP.");
     return result;
   }
 
   if (result.failedDays > 0) {
     const failedDates = result.days.filter((day) => !day.ok).map((day) => day.date);
-    console.error(`[AutoSync] ${result.failedDays} tanggal gagal: ${failedDates.join(", ")}.`);
+    logger.error(`[AutoSync] ${result.failedDays} tanggal gagal: ${failedDates.join(", ")}.`);
   }
 
-  console.log(
+  logger.log(
     `[AutoSync] Selesai: ${result.rowCount} baris, ${result.batchCount} batch, ` +
       `${result.duplicateCount} duplikat, ${result.durationMs} ms.`
   );
-  console.log("Serahkan batchId ke admin untuk commit (lihat DOC.md bagian 5).");
+  logger.log("Serahkan batchId ke admin untuk commit (lihat DOC.md bagian 5).");
 
   return result;
 };
@@ -413,7 +418,7 @@ const startAutoSync = ({ database, syncTime, options }) => {
 
   const runOnce = (trigger) => {
     running = true;
-    console.log(`[AutoSync] Menjalankan sync (${trigger}).`);
+    logger.log(`[AutoSync] Menjalankan sync (${trigger}).`);
 
     activeRun = runSyncCycle({ database, options, trigger })
       .catch((error) => {
@@ -421,18 +426,18 @@ const startAutoSync = ({ database, syncTime, options }) => {
 
         // Belum ada transaksi pada tanggal tersebut: bukan kegagalan aplikasi.
         if (error && error.statusCode === 404 && /Tidak ada baris check/i.test(message)) {
-          console.log(`[AutoSync] Tidak ada data check pada tanggal tersebut; sync dilewati.`);
+          logger.log(`[AutoSync] Tidak ada data check pada tanggal tersebut; sync dilewati.`);
           return;
         }
 
-        console.error(`[AutoSync] Sync gagal (${trigger}): ${message}`);
+        logger.error(`[AutoSync] Sync gagal (${trigger}): ${message}`);
       })
       .finally(() => {
         running = false;
         activeRun = null;
 
         if (!closed) {
-          console.log(`[AutoSync] Menunggu jadwal berikutnya: ${nextRunLabel(syncTime)}.`);
+          logger.log(`[AutoSync] Menunggu jadwal berikutnya: ${nextRunLabel(syncTime)}.`);
         }
       });
 
@@ -462,15 +467,17 @@ const startAutoSync = ({ database, syncTime, options }) => {
 
     if (minutes === scheduleMinutes) {
       if (running) {
-        console.log(`[${minutes}] Sync sebelumnya masih berjalan; jadwal ${syncTime} dilewati.`);
+        logger.log(`[${minutes}] Sync sebelumnya masih berjalan; jadwal ${syncTime} dilewati.`);
       } else if (lastRunKey === runKey) {
-        console.log(`[${minutes}] Sync ${syncTime} hari ini sudah dijalankan.`);
+        logger.log(`[${minutes}] Sync ${syncTime} hari ini sudah dijalankan.`);
       } else {
         lastRunKey = runKey;
-        console.log(`[${minutes}] Jadwal sync ${syncTime} tiba.`);
+        logger.log(`[${minutes}] Jadwal sync ${syncTime} tiba.`);
         runOnce(`jadwal ${syncTime}`);
       }
     } else {
+      // Detak tiap menit: cukup di console, tidak ditulis ke file log supaya
+      // log harian tidak dipenuhi 1.440 baris "menunggu jadwal".
       console.log(`[${minutes}] Menunggu jadwal sync ${syncTime} (Ctrl+C untuk keluar).`);
     }
 
@@ -489,20 +496,20 @@ const startAutoSync = ({ database, syncTime, options }) => {
       timer = null;
     }
 
-    console.log("");
-    console.log(`[AutoSync] ${signal} diterima, menghentikan auto sync ...`);
+    logger.log("");
+    logger.log(`[AutoSync] ${signal} diterima, menghentikan auto sync ...`);
 
     if (activeRun) {
-      console.log("[AutoSync] Menunggu sync yang sedang berjalan selesai ...");
+      logger.log("[AutoSync] Menunggu sync yang sedang berjalan selesai ...");
       await activeRun.catch(() => {});
     }
 
     await closePools().catch(() => {});
-    console.log("[AutoSync] Semua koneksi database sudah ditutup. Selesai.");
+    logger.log("[AutoSync] Semua koneksi database sudah ditutup. Selesai.");
   };
 
-  console.log("");
-  console.log(
+  logger.log("");
+  logger.log(
     `[AutoSync] Aktif. Database ${database}, sync harian jam ${syncTime}, Ctrl+C untuk keluar.`
   );
 
@@ -541,7 +548,7 @@ const main = async () => {
     argv.length === 0;
 
   if (!wantsAuto) {
-    console.error("Opsi tidak dikenali.");
+    logger.error("Opsi tidak dikenali.");
     usage(1);
     return;
   }
@@ -549,7 +556,7 @@ const main = async () => {
   const daysBack = parseDaysBack(args["days-back"] || args.daysBack, syncConfig.autoSyncDaysBack);
 
   if (daysBack === null) {
-    console.error("--days-back harus angka 0 atau lebih besar (contoh --days-back=1).");
+    logger.error("--days-back harus angka 0 atau lebih besar (contoh --days-back=1).");
     usage(1);
     return;
   }
@@ -571,22 +578,26 @@ const main = async () => {
   );
 
   if (database && !isDatabaseName(database)) {
-    console.error("--db tidak valid (huruf/angka/underscore/titik/strip, tanpa spasi).");
+    logger.error("--db tidak valid (huruf/angka/underscore/titik/strip, tanpa spasi).");
     usage(1);
     return;
   }
 
   if (syncTime && !isTime(syncTime)) {
-    console.error("--time tidak valid. Pakai HH:MM:SS, contoh 20:00:00.");
+    logger.error("--time tidak valid. Pakai HH:MM:SS, contoh 20:00:00.");
     usage(1);
     return;
   }
 
+  // Sesi baru: tulis pembuka + lokasi file log supaya operator tahu tempatnya.
+  logger.log(`=== Auto sync dijalankan ${formatStamp(new Date())} ===`);
+  logger.log(`Log file : ${logger.filePath()}`);
+
   if (!database || !syncTime) {
-    console.log("=== Auto sync EpixPOS ke server membership ===");
-    console.log(`Tujuan: POST ${ENDPOINT}`);
-    console.log("Tekan Enter untuk memakai nilai dalam [ ], ketik q untuk batal.");
-    console.log("");
+    logger.log("=== Auto sync EpixPOS ke server membership ===");
+    logger.log(`Tujuan: POST ${ENDPOINT}`);
+    logger.log("Tekan Enter untuk memakai nilai dalam [ ], ketik q untuk batal.");
+    logger.log("");
 
     const prompter = createPrompter();
 
@@ -615,7 +626,7 @@ const main = async () => {
     }
 
     if (!database || !syncTime) {
-      console.log("Dibatalkan. Auto sync tidak dijalankan.");
+      logger.log("Dibatalkan. Auto sync tidak dijalankan.");
       return;
     }
   }
@@ -630,7 +641,7 @@ const main = async () => {
 
       // Hari ini belum ada transaksi: bukan kegagalan, cukup dilaporkan.
       if (error && error.statusCode === 404 && /Tidak ada baris check/i.test(message)) {
-        console.log("[AutoSync] Tidak ada data check pada tanggal tersebut; tidak ada yang dikirim.");
+        logger.log("[AutoSync] Tidak ada data check pada tanggal tersebut; tidak ada yang dikirim.");
       } else {
         throw error;
       }
@@ -646,7 +657,7 @@ const main = async () => {
   const shutdown = (signal) => {
     autoSync
       .stop(signal)
-      .catch((error) => console.error(`[AutoSync] ${error.message}`))
+      .catch((error) => logger.error(`[AutoSync] ${error.message}`))
       .finally(() => process.exit(0));
   };
 
@@ -656,7 +667,7 @@ const main = async () => {
 
 if (require.main === module) {
   main().catch(async (error) => {
-    console.error(`auto-sync failed: ${error.message}`);
+    logger.error(`auto-sync failed: ${error.message}`);
     await closePools().catch(() => {});
     process.exitCode = 1;
   });

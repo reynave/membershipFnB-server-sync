@@ -41,6 +41,9 @@ npm install -g pkg
 - win 10 11 
 ```bash
 pkg app.js -o app.exe --targets node18-win-x64
+
+pkg autoSync.js -o autoSync.exe --targets node18-win-x64
+
 ```
 
 - win 7
